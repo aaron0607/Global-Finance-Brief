@@ -34,8 +34,8 @@ import sys, os, re, json, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from content_validation import (NONTRADING_MODE, follows_nontrading_day, word_limits, apply_name_abbreviations, calendar_summary, emphasis_summary,
-                                name_abbreviation_errors, validate_calendar, validate_emphasis,
+from content_validation import (NONTRADING_MODE, follows_nontrading_day, word_limits, calendar_summary, emphasis_summary,
+                                leader_news_errors, validate_calendar, validate_emphasis,
                                 validate_no_structure_leaks)
 
 # ---------- 颜色常量(A股惯例:涨红跌绿) ----------
@@ -340,7 +340,7 @@ def validate_final_render(content, html):
     visible = re.sub(r"<[^>]+>", " ", visible)
     visible = re.sub(r"\s+", " ", visible)
     errors.extend(validate_no_structure_leaks(content, visible))
-    errors.extend(name_abbreviation_errors(visible))
+    errors.extend(leader_news_errors(visible))
     for pattern, label in FINAL_PLACEHOLDER_PATTERNS:
         if re.search(pattern, visible, re.I):
             errors.append("成稿残留%s" % label)
@@ -756,13 +756,9 @@ def main():
         sys.exit("用法: .venv/bin/python build_brief.py content_YYYYMMDD.json [output.html]")
     content = json.load(open(sys.argv[1], encoding="utf-8"))
     word_min, word_max = word_limits(content)
-    abbreviated = apply_name_abbreviations(content)
-    if abbreviated != content:
-        # 回写 content，保证发布入口看到的 JSON 与成稿一致
-        content = abbreviated
-        with open(sys.argv[1], "w", encoding="utf-8") as f:
-            json.dump(content, f, ensure_ascii=False, indent=2)
-        print("已按人名简称规则改写 content（如「习近平」→「习」）")
+    policy_errors = leader_news_errors(content)
+    if policy_errors:
+        sys.exit(policy_errors[0])
     structure_errors = validate_no_structure_leaks(content)
     if structure_errors:
         sys.exit("✗ 正文结构泄漏校验失败：\n- " + "\n- ".join(structure_errors))

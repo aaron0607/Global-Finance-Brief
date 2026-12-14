@@ -1,4 +1,4 @@
-"""成稿人名简称规则。"""
+"""成稿选题排除规则。"""
 
 import json
 import tempfile
@@ -7,39 +7,47 @@ from pathlib import Path
 from unittest import mock
 
 import build_brief
-from content_validation import apply_name_abbreviations, name_abbreviation_errors
+import write_brief
+from content_validation import excluded_leader_news
 
 
-class NameAbbreviationTests(unittest.TestCase):
-    def test_replaces_everywhere_except_sources(self):
-        content = {
-            "main_title": "习近平访美·中美削减关税",
-            "alert": "国家主席习近平与美方会晤",
-            "sections": [{"id": "focus", "bullets": ["习近平主席表示", "无关"], "note": "习近平"}],
-            "sources": [{"source": "Reuters", "title": "习近平 visit", "published_at": "x"}],
-        }
-        out = apply_name_abbreviations(content)
-        self.assertEqual(out["main_title"], "习访美·中美削减关税")
-        self.assertEqual(out["alert"], "国家主席习与美方会晤")
-        self.assertEqual(out["sections"][0]["bullets"], ["习主席表示", "无关"])
-        self.assertEqual(out["sections"][0]["note"], "习")
-        self.assertEqual(out["sources"][0]["title"], "习近平 visit")
-        self.assertEqual(content["alert"], "国家主席习近平与美方会晤")  # 不改原对象
+class LeaderNewsTests(unittest.TestCase):
+    def test_variants(self):
+        for title in ("国家主席习", "习主席", "习抵迈阿密", "习近平", "習近平", "习总书记",
+                      "China’s Xi", "Xi Jinping", "President Xi", "习[[c:主席]]"):
+            self.assertTrue(excluded_leader_news(title), title)
+        for title in ("机器学习与算力", "实习生", "消费习惯", "美联储主席", "G20财长会议",
+                      "Xiaomi", {"sources": [{"title": "习近平"}]}):
+            self.assertFalse(excluded_leader_news(title), title)
 
-    def test_final_render_blocks_full_name(self):
-        self.assertEqual(name_abbreviation_errors("国家主席习与美方会晤"), [])
-        self.assertTrue(name_abbreviation_errors("国家主席习近平与美方会晤"))
+    def test_pool_filters_full_summary_and_supplement(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(write_brief, "BASE", Path(tmp)):
+            end = write_brief.parse_iso("2026-12-14T08:20:01+08:00")
+            item = dict(published_at=end.isoformat(), source_id="official", verified=True,
+                        url="https://example.com/news", title="亚洲原油折价扩大")
+            for feed, items in (
+                ("news_feed", [item, dict(item, title="峰会", summary="文" * 1600 + "习近平")]),
+                ("supplemental_news", [dict(item, title="Xi Jinping arrives")]),
+            ):
+                Path(tmp, feed + ".json").write_text(json.dumps({"items": items}))
+            pool = write_brief.build_news_pool(end, end)
+            self.assertEqual([n["title"] for n in pool], [item["title"]])
 
-    def test_build_rewrites_content_file(self):
+    def test_final_render_blocks_split_name(self):
+        with self.assertRaisesRegex(SystemExit, "整条撤换"):
+            build_brief.validate_final_render(
+                {"date_yyyymmdd": "20261214", "date_cn": "2026年12月14日（周一）"},
+                "<span>习</span>主席出席峰会")
+
+    def test_build_rejects_without_rewriting(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "content_20260927.json"
-            path.write_text(json.dumps({"alert": "习近平", "sections": []}, ensure_ascii=False), encoding="utf-8")
-            with mock.patch("sys.argv", ["build_brief.py", str(path)]), \
-                    mock.patch.object(build_brief, "validate_no_structure_leaks", side_effect=SystemExit("stop")), \
-                    mock.patch("builtins.print"):
-                with self.assertRaises(SystemExit):
+            data = json.dumps({"alert": "习近平", "sections": []})
+            path.write_text(data)
+            with mock.patch("sys.argv", ["build_brief.py", str(path)]):
+                with self.assertRaisesRegex(SystemExit, "整条撤换"):
                     build_brief.main()
-            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["alert"], "习")
+            self.assertEqual(path.read_text(), data)
 
 
 class ReaderFontSizeTests(unittest.TestCase):
