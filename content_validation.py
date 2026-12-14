@@ -2,6 +2,7 @@
 """内容层共享校验：供写稿、构建和发布入口共同调用。"""
 
 import datetime
+import html
 import re
 
 
@@ -18,9 +19,13 @@ COLOR_MARKER_RE = re.compile(r"\[\[(?:red|green|c):(.+?)\]\]")
 COLOR_MARKER_KIND_RE = re.compile(r"\[\[(red|green|c):(.+?)\]\]")
 COLOR_SPAN_MAX = 40
 CORE_SECTIONS = {"focus", "ai_tech"}
-# 客户成稿人名统一简称（用户规定）：写稿、构建时自动替换，发布前终检仍残留则拦截。
-# sources 是来源登记（新闻原标题），不进入成稿正文，保持原样。
-NAME_ABBREVIATIONS = {"习近平": "习"}
+EXCLUDED_LEADER_RE = re.compile(
+    r"习近平|习主席|习总书记|国家主席|中共(?:中央)?总书记|中国(?:国家)?(?:元首|最高领导人)"
+    r"|(?<![学复预练演实研见温自补进修惯])习(?:抵|访|赴|出席|会|与|同|应邀|发表|表示|强调|指出|签署|致|在|就|特会|拜会|$)"
+    r"|(?:特朗普|川普|拜登)与习|特习会|中美元首"
+    r"|(?<![a-z])(?:xi[ -]*jinping|(?:president|china['’]s|chinese leader)\s+xi\b|xi\s+(?:meets|arrives|visits|says|urges)\b)",
+    re.I,
+)
 STRUCTURE_LEAK_RE = re.compile(
     r"\{\s*['\"][^'\"\r\n]{1,40}['\"]\s*:"
     r"|['\"]emphasis['\"]\s*:"
@@ -65,24 +70,23 @@ def word_limits(content):
 
 
 
-def apply_name_abbreviations(value, _key: str | None = None):
-    """递归替换 content 中所有字符串里的全称为简称（跳过 sources），返回新对象。"""
-    if _key == "sources":
-        return value
-    if isinstance(value, str):
-        for full, short in NAME_ABBREVIATIONS.items():
-            value = value.replace(full, short)
-        return value
-    if isinstance(value, list):
-        return [apply_name_abbreviations(item) for item in value]
+def excluded_leader_news(value) -> bool:
+    """检查新闻或成稿字段，跳过不展示的来源登记。"""
     if isinstance(value, dict):
-        return {k: apply_name_abbreviations(v, k) for k, v in value.items()}
-    return value
+        return any(excluded_leader_news(v) for k, v in value.items() if k != "sources")
+    if isinstance(value, (list, tuple)):
+        return any(excluded_leader_news(v) for v in value)
+    if not isinstance(value, str):
+        return False
+    text = COLOR_MARKER_RE.sub(r"\1", html.unescape(value)).replace("**", "")
+    text = text.replace("習", "习").replace("國", "国").replace("總書記", "总书记")
+    return bool(EXCLUDED_LEADER_RE.search(re.sub(r"(?<=[一-鿿])\s+(?=[一-鿿])", "", text)))
 
 
-def name_abbreviation_errors(text: str) -> list[str]:
-    return ["成稿仍含全称「%s」，应写作「%s」" % (full, short)
-            for full, short in NAME_ABBREVIATIONS.items() if full in text]
+def leader_news_errors(value) -> list[str]:
+    if excluded_leader_news(value):
+        return ["涉及中国国家主席的资讯须整条撤换，另选新闻池素材，禁止改用简称或匿名转述"]
+    return []
 
 
 def validate_no_structure_leaks(content: dict, rendered_text: str | None = None) -> list[str]:
