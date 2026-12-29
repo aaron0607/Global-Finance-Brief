@@ -466,6 +466,27 @@ def fetch_sina_fallback(code: str, name: str, kind: str, run_started_at: dt.date
     )
 
 
+# NYSE 全日休市（提前收盘仍算交易日）。未覆盖的年份沿用三天上限。
+# https://www.nyse.com/markets/hours-calendars
+NYSE_HOLIDAYS = {
+    2026: {101, 119, 216, 403, 525, 619, 703, 907, 1126, 1225},
+    2027: {101, 118, 215, 326, 531, 618, 705, 906, 1125, 1224},
+    2028: {117, 221, 414, 529, 619, 704, 904, 1123, 1225},
+    2029: {101, 115, 219, 330, 528, 619, 704, 903, 1122, 1225},
+}
+
+
+def vix_lag_limit(price_date: dt.date) -> int:
+    """仅当上一个交易日与基准日之间连续休市三天时允许相隔四天。"""
+    def closed(day):
+        return day.weekday() >= 5 or day.month * 100 + day.day in NYSE_HOLIDAYS.get(day.year, ())
+
+    if (not closed(price_date) and not closed(price_date - dt.timedelta(days=4))
+            and all(closed(price_date - dt.timedelta(days=i)) for i in range(1, 4))):
+        return 4
+    return VIX_MAX_LAG_CALENDAR_DAYS
+
+
 def validate_closed_index_dates(rows: dict[str, dict]) -> dict:
     price_dates = {rows[symbol]["session_date"] for symbol in PRICE_INDEX_SYMS}
     result = {
@@ -483,18 +504,20 @@ def validate_closed_index_dates(rows: dict[str, dict]) -> dict:
     price_date = dt.date.fromisoformat(max(price_dates))
     vix_date = dt.date.fromisoformat(rows[VIX_SYMBOL]["session_date"])
     vix_lag_days = (price_date - vix_date).days
+    limit = vix_lag_limit(price_date)
+    result["vix_max_lag_calendar_days"] = limit
     if vix_lag_days < 0:
         result["valid"] = False
         result["errors"].append({
             "symbol": "INDEX_GROUP",
             "error": "VIX交易日%s晚于价格指数基准日%s" % (vix_date, price_date),
         })
-    elif vix_lag_days > VIX_MAX_LAG_CALENDAR_DAYS:
+    elif vix_lag_days > limit:
         result["valid"] = False
         result["errors"].append({
             "symbol": "INDEX_GROUP",
             "error": "VIX交易日%s较价格指数基准日%s滞后%d天，超过允许的%d天"
-                     % (vix_date, price_date, vix_lag_days, VIX_MAX_LAG_CALENDAR_DAYS),
+                     % (vix_date, price_date, vix_lag_days, limit),
         })
 
     result.update({
@@ -597,6 +620,8 @@ def main() -> int:
             snapshot["index_price_label"] = "最新价"
         else:
             alignment = validate_closed_index_dates(rows)
+            for error in alignment["errors"]:
+                print("✗ %(symbol)s %(error)s" % error, file=sys.stderr)
             errors.extend(alignment["errors"])
             if not alignment["valid"]:
                 snapshot["valid"] = False
@@ -604,7 +629,7 @@ def main() -> int:
             snapshot["price_index_session_date"] = alignment["price_index_session_date"]
             snapshot["vix_session_date"] = alignment["vix_session_date"]
             snapshot["vix_lag_calendar_days"] = alignment["vix_lag_calendar_days"]
-            snapshot["vix_max_lag_calendar_days"] = VIX_MAX_LAG_CALENDAR_DAYS
+            snapshot["vix_max_lag_calendar_days"] = alignment["vix_max_lag_calendar_days"]
             snapshot["index_date_label"] = alignment["index_date_label"]
             snapshot["index_price_label"] = "收盘价"
         snapshot["bar_date"] = max(rows[symbol]["session_date"] for symbol in PRICE_INDEX_SYMS)[5:]
