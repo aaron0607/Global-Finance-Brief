@@ -34,6 +34,7 @@ import sys, os, re, json, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from fetch_market import vix_lag_limit
 from content_validation import (NONTRADING_MODE, follows_nontrading_day, word_limits, apply_name_abbreviations, calendar_summary, emphasis_summary,
                                 name_abbreviation_errors, validate_calendar, validate_emphasis,
                                 validate_no_structure_leaks)
@@ -713,7 +714,7 @@ def fill_market(content):
             price_date = next(iter(price_dates))
             actual_lag = (price_date - vix_date).days
             allowed_lag = int(snap.get("vix_max_lag_calendar_days", 0))
-            if actual_lag < 0 or actual_lag > allowed_lag:
+            if actual_lag < 0 or actual_lag > min(allowed_lag, vix_lag_limit(price_date)):
                 sys.exit("✗ VIX交易日与价格指数基准日不合规，禁止自动构建")
             if actual_lag != int(snap["vix_lag_calendar_days"]):
                 sys.exit("✗ VIX交易日滞后元数据与行情行不一致，禁止自动构建")

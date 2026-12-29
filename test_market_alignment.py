@@ -44,6 +44,20 @@ class ClosedIndexAlignmentTests(unittest.TestCase):
         self.assertTrue(result["misaligned"])
         self.assertIn("四个美股价格指数", result["errors"][0]["error"])
 
+    def test_holiday_weekend_lag(self):
+        for price, vix in [("2026-12-28", "2026-12-24"), ("2027-01-04", "2026-12-31"),
+                           ("2027-01-19", "2027-01-15")]:
+            result = fetch_market.validate_closed_index_dates(self.rows(price, vix))
+            self.assertTrue(result["valid"])
+            self.assertEqual(result["vix_max_lag_calendar_days"], 4)
+            self.assertEqual(result["vix_lag_calendar_days"], 4)
+            self.assertIn("VIX截至", result["index_date_label"])
+
+    def test_no_exception_for_missed_session(self):
+        for price, vix in [("2026-12-28", "2026-12-23"), ("2026-12-21", "2026-12-17"),
+                           ("2026-11-30", "2026-11-26")]:
+            self.assertFalse(fetch_market.validate_closed_index_dates(self.rows(price, vix))["valid"])
+
     def test_vix_lag_beyond_limit_is_invalid(self):
         result = fetch_market.validate_closed_index_dates(
             self.rows(vix_date="2026-08-03")
@@ -275,6 +289,13 @@ class BuildSnapshotAuditTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as raised:
                 self.fill_market(snapshot)
         self.assertIn("滞后元数据", str(raised.exception))
+
+    def test_builder_rejects_inflated_limit(self):
+        snapshot = self.snapshot()
+        snapshot["indices"][4]["session_date"] = snapshot["vix_session_date"] = "2026-08-03"
+        snapshot["vix_lag_calendar_days"] = snapshot["vix_max_lag_calendar_days"] = 4
+        with self.assertRaisesRegex(SystemExit, "不合规"):
+            self.fill_market(snapshot)
 
     def test_builder_rejects_lag_beyond_declared_limit(self):
         snapshot = self.snapshot()
