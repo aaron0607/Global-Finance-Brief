@@ -350,6 +350,38 @@ class FinalRenderQATests(unittest.TestCase):
         self.assertIn("Python/JSON 程序结构残留", str(raised.exception))
 
 
+class NewYearQuoteTests(unittest.TestCase):
+    run_at = dt.datetime(2027, 1, 1, 8, 20, tzinfo=fetch_market.BRIEF_TZ)
+
+    def test_sina_gold_at_cron_time(self):
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = (
+            b'var hq_str_hf_XAU="3577.03,,,,,,05:57:00,3526.40,,,,,2027-01-01";'
+        )
+        with mock.patch("urllib.request.urlopen", return_value=response):
+            row = fetch_market.fetch_spot_gold(self.run_at)
+        self.assertEqual(row["market_state"], "休市")
+        self.assertEqual(row["quote_age_minutes"], 143)
+
+    def test_holiday_quotes_reject_stale_and_future(self):
+        at = self.run_at.replace(hour=10)
+        for kind, hour in (("commodity", 4), ("spot_gold", 6), ("yield", 8), ("fx", 8)):
+            with self.subTest(kind=kind):
+                close = at.replace(hour=hour, minute=0)
+                check = fetch_market.checked_commodity_state
+                self.assertEqual(check(at, close, kind, kind), "休市")
+                with self.assertRaisesRegex(RuntimeError, "早于"):
+                    check(at, close - dt.timedelta(minutes=31), kind, kind)
+                with self.assertRaisesRegex(RuntimeError, "晚于"):
+                    check(at, at + dt.timedelta(minutes=6), kind, kind)
+
+    def test_normal_trading_still_rejects_delay(self):
+        for at in (self.run_at.replace(hour=5), self.run_at.replace(day=4)):
+            with self.assertRaisesRegex(RuntimeError, "延迟"):
+                fetch_market.checked_commodity_state(
+                    at, at - dt.timedelta(minutes=31), "spot_gold", "黄金")
+
+
 class WinterTimeStateTests(unittest.TestCase):
     """冬令时 08:20 北京时间 = 19:20 ET（20261103 事故）。"""
 

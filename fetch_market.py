@@ -149,6 +149,23 @@ def commodity_state(at: dt.datetime, kind: str) -> str:
     return "交易中"
 
 
+# 2027 元旦各行情源停更时点不同。按北京时间分别限定休市起点，
+# 只接受收盘附近或之后的报价，不把其他年份、普通交易日或旧报价一并放行。
+NEW_YEAR_CLOSE_HOURS = {"spot_gold": 6, "commodity": 4, "fx": 8, "yield": 8}
+
+
+def checked_commodity_state(at: dt.datetime, quote_time: dt.datetime, kind: str, name: str) -> str:
+    state = commodity_state(at, kind)
+    if kind in NEW_YEAR_CLOSE_HOURS:
+        close = dt.datetime(2027, 1, 1, NEW_YEAR_CLOSE_HOURS[kind], tzinfo=BRIEF_TZ)
+        if close <= at < dt.datetime(2027, 1, 2, 6, tzinfo=BRIEF_TZ):
+            if quote_time < close - dt.timedelta(minutes=ACTIVE_MAX_AGE_MINUTES):
+                raise RuntimeError("%s 元旦报价早于收盘前%d分钟" % (name, ACTIVE_MAX_AGE_MINUTES))
+            state = "休市"
+    check_freshness(at, quote_time, state, name)
+    return state
+
+
 def check_freshness(run_started_at: dt.datetime, quote_time: dt.datetime, state: str, what: str) -> float:
     age = (run_started_at - quote_time).total_seconds() / 60
     if age < -5:
@@ -255,8 +272,7 @@ def fetch_spot_gold(run_started_at: dt.datetime) -> dict:
     except ValueError as exc:
         raise RuntimeError("新浪 hf_XAU 报价时间无效") from exc
 
-    state = "交易中" if commodity_open(run_started_at) else "休市"
-    check_freshness(run_started_at, quote_time, state, "现货黄金")
+    state = checked_commodity_state(run_started_at, quote_time, "spot_gold", "现货黄金")
     change_value = (price - previous_close) / previous_close * 100
     return {
         "symbol": "hf_XAU",
@@ -408,8 +424,7 @@ def fetch_eastmoney(secid: str, name: str, kind: str, run_started_at: dt.datetim
     if ts is None:
         raise RuntimeError("东财 %s 缺时间戳" % secid)
     quote_time = dt.datetime.fromtimestamp(ts, UTC).astimezone(BRIEF_TZ)
-    state = commodity_state(run_started_at, kind)
-    check_freshness(run_started_at, quote_time, state, name)
+    state = checked_commodity_state(run_started_at, quote_time, kind, name)
     session_date = quote_time.astimezone(NY_TZ).date().isoformat()
     change_basis = "较前结算" if kind == "commodity" else ("较前收盘（基点）" if kind == "yield" else "较前收盘")
     return make_row(
@@ -456,8 +471,7 @@ def fetch_sina_fallback(code: str, name: str, kind: str, run_started_at: dt.date
         raise RuntimeError("新浪 %s 字段不完整或时间无效" % code) from exc
     if price is None or price <= 0 or previous_close is None or previous_close <= 0:
         raise RuntimeError("新浪 %s 最新价/昨收无效" % code)
-    state = commodity_state(run_started_at, kind)
-    check_freshness(run_started_at, quote_time, state, name)
+    state = checked_commodity_state(run_started_at, quote_time, kind, name)
     session_date = quote_time.astimezone(NY_TZ).date().isoformat()
     change_basis = "较前结算" if kind == "commodity" else ("较前收盘（基点）" if kind == "yield" else "较前收盘")
     return make_row(
